@@ -9,6 +9,7 @@
 #include "linpack.c"
 #include "ranlib.h"
 #include "ranlib.c"
+#include "multinomial_sampler.c"
 #include "asa091.c"
 #include "com.c"
 #include "randomtree.c"

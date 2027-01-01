@@ -5,17 +5,23 @@
 
 void boot_times(int nrep, const char *bootdata_file){
 
-  int i, j, k, l, align_length;
-  int nbatch, leftover;
-  long *bs_sample, *subsample, *lsubsample;
-  float *obs_site_pat_freqs;
-  double lastbatch, **input_freqs, **last_input_freqs;
-  float *finput_freqs, *flinput_freqs;
-  FILE *boot;
-	
-  boot = fopen(bootdata_file,"w");
+  // int i, j, k, l, align_length;
+  // int nbatch, leftover;
+  // long *bs_sample, *subsample, *lsubsample;
+  // float *obs_site_pat_freqs;
+  // double lastbatch, **input_freqs, **last_input_freqs;
+  // float *finput_freqs, *flinput_freqs;
+  int i, j, align_length;
+  long *sampled_counts;
+  double *weights;
+  FILE *boot; // = fopen(bootdata_file,"w");
+	// if (boot == NULL) {
+  //   perror(bootdata_file);  /* Prints the OS reason, such as permission denied. */
+  //   return;
+  // }
+  
   printf("Beginning bootstrapping ....\n");
-
+#if 0
   /*******************/
   /* allocate memory */
   obs_site_pat_freqs = (float*)malloc((num_unique)*sizeof(float));
@@ -44,11 +50,16 @@ void boot_times(int nrep, const char *bootdata_file){
 
   /* done memalloc */
   /*****************/
-
+#endif
 
 
 
   /*****************************************************/
+  /* Safty checks */
+  if (num_unique <= 0 || site_counter == NULL) {
+    fprintf(stderr, "Bootstrap: no site patterns available.\n");
+    return;
+  }
   /* set length and initialize vector of probabilities */
   if (include_gaps==1) align_length = nsite;
   else {
@@ -56,8 +67,13 @@ void boot_times(int nrep, const char *bootdata_file){
          for (i=0; i<num_unique; i++) num_no_gaps += site_counter[i];
          align_length = num_no_gaps;
   }
+  /* check align_length is at least 1 */
+  if (align_length <= 0) {
+    fprintf(stderr, "Bootstrap: alignment length must be positive.\n");
+    return;
+  }
 
-
+#if 0
   /* When the number of unique sites is large, we need to break the multinomial categories up in */
   /* order to draw bootstrap samples - see Malefaki and Iliopoulos, CSDA 51: 5471-5476, 2007     */
   /* Do those in batchs of 200 after some testing with genmul                                    */
@@ -76,7 +92,7 @@ void boot_times(int nrep, const char *bootdata_file){
 	input_freqs = (double**)malloc((nbatch-1)*sizeof(double*));
   	for (k=0; k<nbatch+1; k++) input_freqs[k] = (double*)malloc(200*sizeof(double));
   }
-  else {
+  else { // input_freqs are not used since we already have the last_input_freqs for the last batch
         input_freqs = (double**)malloc(1*sizeof(double*));
         input_freqs[0] = (double*)malloc((200+leftover)*sizeof(double));
   }
@@ -137,7 +153,45 @@ void boot_times(int nrep, const char *bootdata_file){
  	tsum += last_input_freqs[0][l];
 	}
   last_input_freqs[0][200+leftover-1] = 1.0-tsum;
+#endif
+  /* Safty checks */
+  long observed_total = 0;
+  for (int i = 0; i < num_unique; ++i) {
+    if (site_counter[i] < 0 ||
+        (long)site_counter[i] > (long)align_length - observed_total) {
+        fprintf(stderr, "Bootstrap: invalid site count at pattern %d.\n", i);
+        return;
+    }
+    observed_total += site_counter[i];
+  }
 
+  if (observed_total != (long)align_length) {
+    fprintf(stderr,
+            "Bootstrap: site counts total %ld, but alignment length is %d.\n",
+            observed_total, align_length);
+    return;
+  }
+
+  /* Memalloc for variable */
+  weights = (double *)malloc((size_t)num_unique * sizeof(double));
+  sampled_counts = (long *)malloc((size_t)num_unique * sizeof(long));
+  
+  if (weights == NULL || sampled_counts == NULL) {
+      free(weights);
+      free(sampled_counts);
+      fprintf(stderr, "Cannot allocate bootstrap sampler arrays.\n");
+      return;
+  }
+  /* convert site_counter to weights for multinomial sampling */
+  for (int i = 0; i < num_unique; ++i) weights[i] = (double)site_counter[i];
+  /* check file openable */
+  boot = fopen(bootdata_file, "w");
+  if (boot == NULL) {
+      perror(bootdata_file);
+      free(weights);
+      free(sampled_counts);
+      return;
+  }
   /* done init */
   /*****************************************************/
 
@@ -145,13 +199,13 @@ void boot_times(int nrep, const char *bootdata_file){
 
   /*****************/
   /* now bootstrap */
-
+  int completed = 0;
   printf("\n Bootstrap rep: ");
   for (j=0; j<nrep; j++) {
   
         printf("%d ",j+1);
 	fflush(0);
-
+#if 0
 	/* first generate number of sites in each batch */
 	if (nbatch>0) genmul((long)align_length,fbatch_sums,nbatch,batch_totals);
 	else batch_totals[0] = align_length;
@@ -195,6 +249,24 @@ void boot_times(int nrep, const char *bootdata_file){
 
 	int bootcount=0;
 	for (i=0; i<num_unique; i++) bootcount+=site_counter[i];
+#endif
+
+  if (genmul_d((long)align_length, weights, (long)num_unique,
+              sampled_counts) != 0) {
+      fprintf(stderr, "genmul_d() failed on replicate %d.\n", j + 1);
+      break;  /* Leave the replicate loop; free the arrays afterward. */
+  }
+
+  long bootcount = 0;
+  for (int i = 0; i < num_unique; ++i) {
+      site_counter[i] = (int)sampled_counts[i];
+      bootcount += sampled_counts[i];
+  }
+
+  if (bootcount != (long)align_length) {
+      fprintf(stderr, "Bootstrap counts have the wrong total.\n");
+      break;
+  }
 
  	/* The site_counter vector is resampled for each bootstrap   */
         /* replicate, so the cached per-species quartet site pattern */
@@ -225,12 +297,33 @@ void boot_times(int nrep, const char *bootdata_file){
 	else fprintf(boot,"Model selected is not implemented for bootstrapping\n\n");
         fprintf(boot,"\n");
 	fflush(0);
-
+  completed++; /* This bootstrap repetition has successfully completed. */
    }
+   free(weights);
+   free(sampled_counts);
    /* done bootstrap */
    /******************/
+int output_ok = 1;
+if (ferror(boot)) {
+    fprintf(stderr, "An error occurred while writing %s.\n", bootdata_file);
+    output_ok = 0;
+}
 
-   fclose(boot);
-   printf("\n\n Done bootstrapping. Results have been written to boots.dat.\n\n");
+if (fclose(boot) != 0) {
+    perror(bootdata_file);  /* Closing also flushes pending output. */
+    output_ok = 0;
+}
+
+if (completed != nrep) {
+  fprintf(stderr, "Completed %d of %d bootstrap replicates.\n",
+            completed, nrep);
+  return;  /* bootstrap() returns void. */
+}
+
+if (!output_ok) {
+    return;
+}
+
+printf("\nDone bootstrapping. Results have been written to %s.\n", bootdata_file);
 
 }
